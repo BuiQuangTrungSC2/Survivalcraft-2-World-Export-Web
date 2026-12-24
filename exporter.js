@@ -20,13 +20,24 @@ exportBtn.addEventListener('click', async () => {
     log('Đang giải nén file .scworld...');
 
     try {
-        const zip = await JSZip.loadAsync(selectedFile);
-        const projectXmlFile = zip.file('Project.xml');
-        const chunksFile = zip.file('Chunks32.dat');
+// Tìm Project.xml và các biến thể file chunk (Chunks32.dat, Chunks32h.dat, hoặc thư mục Regions)
+        const projectXmlFile = zip.file(/Project\.xml$/i)[0];
+        const chunksFile = zip.file(/Chunks32h?\.dat$/i)[0];
+        const regionFiles = zip.file(/^Regions\//i);
 
-        if (!projectXmlFile || !chunksFile) {
-            throw new Error('File .scworld không hợp lệ (thiếu Project.xml hoặc Chunks32.dat)');
-        }
+            if (!projectXmlFile) {
+                throw new Error('Không tìm thấy Project.xml bên trong file .scworld!');
+            }
+
+            if (!chunksFile && regionFiles.length === 0) {
+                const insideFiles = Object.keys(zip.files).join(', ');
+                throw new Error(`Không nhận diện được dữ liệu địa hình. Các file hiện có bên trong: [${insideFiles}]`);
+            }
+
+            if (!chunksFile && regionFiles.length > 0) {
+                throw new Error(`File .scworld này dùng định dạng Region mới (${regionFiles.length} file trong thư mục Regions/), chưa hỗ trợ bộ giải mã Chunks32.dat cũ.`);
+            }
+
 
         // 1. Đọc vị trí người chơi từ Project.xml để làm tâm xuất map
         const xmlText = await projectXmlFile.async('text');

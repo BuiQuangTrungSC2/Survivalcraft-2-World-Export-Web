@@ -16,11 +16,19 @@
 <body>
   <h2>Chuyển đổi Survivalcraft 2 (.scworld) sang .OBJ</h2>
   <div class="box">
-    <p>Chọn file thế giới <b>.scworld</b> của bạn:</p>
+    <p>Chọn file thế giới <b>.scworld</b> của bạn : lưu ý hãy bay xung quanh đặt hoặc đập block để không bị các khoảng trống:</p>
     <input type="file" id="fileInput" accept=".scworld,.zip">
     <br><br>
     <label>Bán kính chunk xuất quanh người chơi (1 - 16): 
       <input type="number" id="radiusInput" value="6" min="1" max="16">
+    </label>
+    <br><br>
+    <label>BlocksData.txt (để ánh xạ texture chính xác):
+      <input type="file" id="blocksDataInput" accept=".txt,.csv">
+    </label>
+    <br><br>
+    <label>Atlas Blocks.webp cùng phiên bản:
+      <input type="file" id="blocksAtlasInput" accept=".webp,.png">
     </label>
   </div>
   <button id="exportBtn" disabled>Xuất sang .OBJ (.ZIP)</button>

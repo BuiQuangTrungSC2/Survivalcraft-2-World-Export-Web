@@ -58,13 +58,21 @@ document.addEventListener('DOMContentLoaded', () => {
             const centerChunkZ = Math.floor(playerPos.z / 16);
             const radiusInput = document.getElementById('radiusInput');
             const radius = radiusInput ? (parseInt(radiusInput.value, 10) || 6) : 6;
+            const blocksDataInput = document.getElementById('blocksDataInput');
+            const textureSlots = blocksDataInput && blocksDataInput.files[0]
+                ? parseTextureSlots(await blocksDataInput.files[0].text())
+                : new Map();
 
             log(`Tâm xuất tại Chunk (${centerChunkX}, ${centerChunkZ}), bán kính ${radius} chunk...`);
+            if (textureSlots.size === 0) {
+                log('Cảnh báo: Chưa chọn BlocksData.txt; UV sẽ dùng ánh xạ dự phòng không chính xác.');
+            }
             log(`Tìm thấy ${regionEntries.length} file Region. Đang giải mã dữ liệu...`);
 
             // 2. Giải mã các file Region X,Z.dat
             const chunksMap = await parseRegions(regionEntries, centerChunkX, centerChunkZ, radius, log);
             log(`Đã giải mã thành công ${chunksMap.size} chunk trong bán kính chọn.`);
+            log('Lưu ý: Region chỉ chứa chunk đã thay đổi; địa hình mặc định không được lưu sẽ không xuất hiện trong OBJ.');
 
             if (chunksMap.size === 0) {
                 throw new Error('Không có chunk nào nằm trong bán kính chọn. Hãy thử tăng bán kính chunk lên (ví dụ 16).');
@@ -72,7 +80,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             // 3. Dựng lưới 3D (.obj) có lọc mặt khuất (Face Culling)
             log('Đang dựng lưới 3D và tối ưu mặt khuất...');
-            const objContent = buildObjMesh(chunksMap);
+            const objContent = buildObjMesh(chunksMap, centerChunkX, centerChunkZ, textureSlots);
 
             // 4. Đóng gói .obj + .mtl (+ Blocks.png nếu có trên host) thành file ZIP tải về
             log('Đang đóng gói file tải xuống...');
@@ -80,10 +88,26 @@ document.addEventListener('DOMContentLoaded', () => {
             outZip.file('ExportedWorld.obj', objContent);
             outZip.file('ExportedWorld.mtl', 'newmtl BlocksMaterial\nKd 1.000 1.000 1.000\nmap_Kd Blocks.png\n');
 
-            try {
-                const texResp = await fetch('Blocks.png');
-                if (texResp.ok) outZip.file('Blocks.png', await texResp.blob());
-            } catch (_) {}
+            const atlasInput = document.getElementById('blocksAtlasInput');
+            const atlasFile = atlasInput && atlasInput.files[0];
+            if (atlasFile) {
+                const bitmap = await createImageBitmap(atlasFile);
+                const canvas = document.createElement('canvas');
+                canvas.width = bitmap.width;
+                canvas.height = bitmap.height;
+                const context = canvas.getContext('2d');
+                if (!context) throw new Error('Không thể tạo canvas để chuyển atlas sang PNG.');
+                context.drawImage(bitmap, 0, 0);
+                bitmap.close();
+                const atlasBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+                if (!atlasBlob) throw new Error('Không thể chuyển atlas sang PNG.');
+                outZip.file('Blocks.png', atlasBlob);
+            } else {
+                try {
+                    const texResp = await fetch('Blocks.png');
+                    if (texResp.ok) outZip.file('Blocks.png', await texResp.blob());
+                } catch (_) {}
+            }
 
             const blob = await outZip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
             const link = document.createElement('a');
@@ -107,6 +131,31 @@ document.addEventListener('DOMContentLoaded', () => {
             return { x: x || 0, y: y || 64, z: z || 0 };
         }
         return { x: 0, y: 64, z: 0 };
+    }
+
+    function parseTextureSlots(text) {
+        const [headerLine, ...rows] = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+        const headers = headerLine ? headerLine.split(';').map(value => value.trim()) : [];
+        const classIndex = headers.indexOf('Class Name');
+        const slotIndex = headers.indexOf('DefaultTextureSlot');
+        if (classIndex < 0 || slotIndex < 0) {
+            throw new Error('BlocksData.txt không có cột Class Name hoặc DefaultTextureSlot.');
+        }
+
+        const slots = new Map();
+        let blockId = -1;
+        for (const row of rows) {
+            const columns = row.split(';');
+            const className = columns[classIndex] ? columns[classIndex].trim() : '';
+            if (!className || className === 'ShadowBlock') continue;
+            blockId++;
+
+            const slot = Number.parseInt(columns[slotIndex], 10);
+            if (Number.isInteger(slot) && slot >= 0 && slot < 256) {
+                slots.set(blockId, slot);
+            }
+        }
+        return slots;
     }
 
     async function parseRegions(regionEntries, centerX, centerZ, radius, logFn) {
@@ -213,9 +262,10 @@ document.addEventListener('DOMContentLoaded', () => {
         return chunksMap;
     }
 
-    function buildObjMesh(chunksMap) {
+    function buildObjMesh(chunksMap, centerChunkX, centerChunkZ, textureSlots) {
         const lines = ['# Survivalcraft 2 Web Exporter (Region Format)', 'mtllib ExportedWorld.mtl', 'usemtl BlocksMaterial'];
         let vOffset = 1;
+        const uvInset = 0.5 / 512;
 
         const faces = [
             { dir: [0, 1, 0], verts: [[0,1,0], [0,1,1], [1,1,1], [1,1,0]] }, // Trên (+Y)
@@ -228,8 +278,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         for (const [, chunk] of chunksMap.entries()) {
             const { cx, cz, height, blocks } = chunk;
-            const wxBase = cx * 16;
-            const wzBase = cz * 16;
+            const wxBase = (cx - centerChunkX) * 16;
+            const wzBase = (cz - centerChunkZ) * 16;
 
             for (let x = 0; x < 16; x++) {
                 for (let z = 0; z < 16; z++) {
@@ -238,11 +288,12 @@ document.addEventListener('DOMContentLoaded', () => {
                         const blockId = cellValue & 0x3FF;
                         if (blockId === 0) continue;
 
-                        const texIndex = blockId % 256;
-                        const u0 = (texIndex % 16) / 16;
-                        const v0 = 1 - Math.floor(texIndex / 16) / 16;
-                        const u1 = u0 + 1 / 16;
-                        const v1 = v0 - 1 / 16;
+                        const texIndex = textureSlots.get(blockId);
+                        const slot = Number.isInteger(texIndex) ? texIndex : blockId % 256;
+                        const u0 = (slot % 16) / 16 + uvInset;
+                        const v0 = 1 - Math.floor(slot / 16) / 16 - uvInset;
+                        const u1 = (slot % 16 + 1) / 16 - uvInset;
+                        const v1 = 1 - (Math.floor(slot / 16) + 1) / 16 + uvInset;
 
                         const wx = wxBase + x;
                         const wz = wzBase + z;
